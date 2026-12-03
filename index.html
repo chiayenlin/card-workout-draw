@@ -170,7 +170,21 @@
       <summary>最近 10 次紀錄</summary>
       <table class="records" id="records"></table>
       <p class="empty" id="recordsEmpty">還沒有紀錄</p>
-      <button class="small" id="clearBtn">清除所有紀錄</button>
+    </details>
+    <details id="allBox">
+      <summary>全部紀錄（<span id="allCount">0</span>）</summary>
+      <table class="records" id="allRecords"></table>
+    </details>
+    <details>
+      <summary>備份／還原紀錄</summary>
+      <p class="empty">紀錄只存在這台裝置的這個瀏覽器。換手機、清除瀏覽器資料前，先匯出備份檔。</p>
+      <div class="buttons" style="justify-content:flex-start">
+        <button class="small" id="exportBtn">匯出備份檔</button>
+        <button class="small" id="importBtn">匯入備份檔</button>
+        <button class="small" id="clearBtn">清除所有紀錄</button>
+      </div>
+      <input type="file" id="importFile" accept=".json,application/json" hidden>
+      <p class="empty" id="storageNote"></p>
     </details>
     <details>
       <summary>規則</summary>
@@ -286,8 +300,7 @@
 
   function saveRecord(ms, cards) {
     const rec = { at: Date.now(), ms: Math.round(ms), cards };
-    store.recent.unshift(rec);
-    store.recent = store.recent.slice(0, 10);
+    store.recent.unshift(rec);   // 全部保留，畫面只顯示前 10 筆
     let isNewBest = false;
     if (cards === 16 && (!store.best || rec.ms < store.best.ms)) {
       store.best = rec;
@@ -304,13 +317,59 @@
     const b = store.best;
     $("bestVal").textContent = b ? fmt(b.ms) : "—";
     $("bestWhen").textContent = b ? `達成於 ${fmtDate(b.at)}` : "完成一整副 16 張並按「結束計時」後產生";
-    $("records").innerHTML = store.recent.map(r => {
-      const best = b && r.at === b.at ? " is-best" : "";
+    const row = r => {
+      const best = b && r.at === b.at ? "is-best" : "";
       const tag = r.cards === 16 ? "" : `（${r.cards} 張）`;
-      return `<tr class="${best.trim()}"><td>${fmtDate(r.at)}</td><td>${fmt(r.ms)}${tag}</td></tr>`;
-    }).join("");
+      return `<tr class="${best}"><td>${fmtDate(r.at)}</td><td>${fmt(r.ms)}${tag}</td></tr>`;
+    };
+    $("records").innerHTML = store.recent.slice(0, 10).map(row).join("");
+    $("allRecords").innerHTML = store.recent.map(row).join("");
+    $("allCount").textContent = store.recent.length;
     $("recordsEmpty").style.display = store.recent.length ? "none" : "";
-    $("clearBtn").style.display = store.recent.length || b ? "" : "none";
+  }
+
+  function exportRecords() {
+    const blob = new Blob([JSON.stringify(store, null, 1)], { type: "application/json" });
+    const a = document.createElement("a");
+    const d = new Date(), p = n => String(n).padStart(2, "0");
+    a.href = URL.createObjectURL(blob);
+    a.download = `card-workout-records-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  // 匯入：與現有紀錄合併（以完成時間去重），最佳紀錄取兩邊較快的完整 16 張
+  function importRecords(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      let d;
+      try { d = JSON.parse(reader.result); } catch (e) { alert("檔案格式不對，無法匯入"); return; }
+      if (!d || !Array.isArray(d.recent)) { alert("檔案格式不對，無法匯入"); return; }
+      const byAt = new Map(store.recent.map(r => [r.at, r]));
+      let added = 0;
+      for (const r of d.recent) {
+        if (typeof r.at !== "number" || typeof r.ms !== "number") continue;
+        if (!byAt.has(r.at)) { byAt.set(r.at, { at: r.at, ms: r.ms, cards: r.cards }); added++; }
+      }
+      store.recent = [...byAt.values()].sort((a, b) => b.at - a.at);
+      const cands = [store.best, d.best, ...store.recent.filter(r => r.cards === 16)]
+        .filter(r => r && typeof r.ms === "number");
+      store.best = cands.length ? cands.reduce((m, r) => (r.ms < m.ms ? r : m)) : null;
+      writeStore(store);
+      renderRecords();
+      alert(`匯入完成，新增 ${added} 筆紀錄`);
+    };
+    reader.readAsText(file);
+  }
+
+  // 請瀏覽器把這個網站的資料標為持久保存，降低被自動清掉的機會
+  async function requestPersist() {
+    try {
+      if (navigator.storage && navigator.storage.persist) {
+        const ok = (await navigator.storage.persisted()) || (await navigator.storage.persist());
+        $("storageNote").textContent = ok ? "這個瀏覽器已同意長期保存紀錄。" : "這個瀏覽器沒有承諾長期保存，建議定期匯出備份。";
+      }
+    } catch (e) {}
   }
 
   function clearRecords() {
@@ -381,7 +440,14 @@
   $("resetBtn").addEventListener("click", reset);
   $("stopBtn").addEventListener("click", stopTimer);
   $("clearBtn").addEventListener("click", clearRecords);
+  $("exportBtn").addEventListener("click", exportRecords);
+  $("importBtn").addEventListener("click", () => $("importFile").click());
+  $("importFile").addEventListener("change", e => {
+    if (e.target.files[0]) importRecords(e.target.files[0]);
+    e.target.value = "";
+  });
   renderRecords();
+  requestPersist();
   document.addEventListener("keydown", e => {
     if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); draw(); }
   });
